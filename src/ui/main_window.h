@@ -58,7 +58,7 @@ private:
     ToolbarHitRects ComputeToolbarButtons(const D2D1_RECT_F& toolbar) const;
     LRESULT OnNcHitTest(POINT screen_pt) const;
 
-    void RebuildLayout(bool preserve_scroll_ratio = true);
+    void RebuildLayout(bool preserve_anchor = true, LayoutChange change = LayoutChange::DocumentOrStyle);
     void Render();
     void RenderToolbar(ID2D1DeviceContext5* dc, ID2D1SolidColorBrush* brush, const ThemePalette& t, const D2D1_RECT_F& toolbar);
     void RenderSidebar(ID2D1DeviceContext5* dc, ID2D1SolidColorBrush* brush, const ThemePalette& t, const D2D1_RECT_F& sidebar);
@@ -102,7 +102,7 @@ private:
     void ShowFindBar(bool show);
     void RunSearch(const std::wstring& query, bool jump_to_first = true);
     void JumpToMatch(int delta);
-    void ScrollToY(float target_y, bool animate = true);
+    void ScrollToY(float target_y, bool animate = true, int outline_heading_id = -1);
     void HandleLinkClick(const std::wstring& url);
     void OpenFileDialog();
     void ReloadCurrentFile(bool show_toast = false);
@@ -153,6 +153,7 @@ private:
     float scroll_y_ = 0.0f;
     float target_scroll_y_ = 0.0f;
     float outline_scroll_y_ = 0.0f;
+    int clicked_outline_heading_id_ = -1;
     bool anim_timer_active_ = false;
 
     // Interactive state

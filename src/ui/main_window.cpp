@@ -1013,6 +1013,7 @@ void MainWindow::ReloadCurrentFile(bool show_toast) {
     int edit_top_line = edit_mode_ ? editor_.GetTopVisibleLine() : 0;
     source_utf8_ = utf8;
     doc_ = ParseMarkdownDocument(utf8, doc_.file_path);
+    clicked_outline_heading_id_ = -1;
     selection_.Clear();
     lightbox_image_idx_ = -1;
     RebuildLayout(false);
@@ -1045,6 +1046,7 @@ void MainWindow::LoadMarkdownString(const std::string& utf8, const std::wstring&
     scroll_y_ = 0.0f;
     target_scroll_y_ = 0.0f;
     outline_scroll_y_ = 0.0f;
+    clicked_outline_heading_id_ = -1;
     hovered_link_url_.clear();
 
     RebuildLayout(false);
@@ -1066,7 +1068,7 @@ void MainWindow::UpdateWindowTitle() {
     SetWindowTextW(hwnd_, title.c_str());
 }
 
-void MainWindow::RebuildLayout(bool preserve_anchor) {
+void MainWindow::RebuildLayout(bool preserve_anchor, LayoutChange change) {
     splitter_layout_pending_ = false;
     if (autoscroll_active_) StopAutoScroll();
     dragging_hscroll_kind_ = HScrollKind::None;
@@ -1081,7 +1083,8 @@ void MainWindow::RebuildLayout(bool preserve_anchor) {
     float vp_w = std::max(240.0f, vp.right - vp.left);
     bool sb_vis = (sb.right > sb.left);
 
-    layout_.Build(doc_, vp_w, config_.zoom_percent, sb_vis, GetThemePalette(config_.theme), images_);
+    layout_.Build(doc_, vp_w, config_.zoom_percent, sb_vis, GetThemePalette(config_.theme), images_,
+                  edit_mode_ ? LayoutChange::DocumentOrStyle : change);
 
     if (edit_mode_) {
         int top_line = preserve_anchor ? editor_.GetTopVisibleLine() : -1;
@@ -1465,6 +1468,7 @@ void MainWindow::ToggleEditMode() {
     if (!virtual_title.empty()) doc_.doc_title = virtual_title;
 
     edit_mode_ = false;
+    clicked_outline_heading_id_ = -1;
     editor_find_matches_.clear();
     ime_comp_.clear();
     selection_.Clear();
@@ -1790,7 +1794,9 @@ void MainWindow::RenderSidebar(
     } else {
         int min_level = 6;
         for (const auto& entry : doc_.outline) min_level = std::min(min_level, entry.level);
-        int active_id = layout_.FindActiveHeadingId(target_scroll_y_);
+        int active_id = clicked_outline_heading_id_ >= 0
+            ? clicked_outline_heading_id_
+            : layout_.FindActiveHeadingId(target_scroll_y_);
         if (edit_mode_) {
             int top_ln = editor_.GetTopVisibleLine();
             active_id = doc_.outline.front().heading_id;
@@ -2069,7 +2075,7 @@ bool MainWindow::ApplyResize() {
     client_h_dip_ = PxToDip(static_cast<int>(height_px));
 
     if (client_w_dip_ != old_width || dpi_ != old_dpi) {
-        RebuildLayout(true);
+        RebuildLayout(true, dpi_ == old_dpi ? LayoutChange::ViewportOnly : LayoutChange::DocumentOrStyle);
     } else {
         const float max_scroll = MaxDocScrollY();
         scroll_y_ = std::clamp(scroll_y_, 0.0f, max_scroll);
@@ -2094,7 +2100,7 @@ void MainWindow::ApplySplitterLayout() {
     if (dragging_splitter_) {
         resize_timer_active_ = SetTimer(hwnd_, kTimerResize, kResizeIntervalMs, nullptr) != 0;
     }
-    RebuildLayout(true);
+    RebuildLayout(true, LayoutChange::ViewportOnly);
     UpdateImePosition();
 }
 
@@ -2165,7 +2171,7 @@ void MainWindow::OnMouseMove(float x_dip, float y_dip, WPARAM wp) {
             editor_.SetScrollY(ratio * max_s);
             UpdateImePosition();
         } else {
-            scroll_y_ = target_scroll_y_ = ratio * max_s;
+            ScrollToY(ratio * max_s, false);
         }
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
@@ -2420,8 +2426,9 @@ void MainWindow::OnLButtonDown(float x_dip, float y_dip, WPARAM wp) {
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 } else {
                     float hy = 0.0f;
-                    if (layout_.GetHeadingY(doc_.outline[idx].heading_id, hy)) {
-                        ScrollToY(hy - 18.0f, true);
+                    const int heading_id = doc_.outline[idx].heading_id;
+                    if (layout_.GetHeadingY(heading_id, hy)) {
+                        ScrollToY(hy - 18.0f, true, heading_id);
                     }
                 }
             }
@@ -2447,7 +2454,7 @@ void MainWindow::OnLButtonDown(float x_dip, float y_dip, WPARAM wp) {
                 editor_.SetScrollY(ratio * max_s);
                 UpdateImePosition();
             } else {
-                scroll_y_ = target_scroll_y_ = ratio * max_s;
+                ScrollToY(ratio * max_s, false);
             }
         }
         dragging_vscroll_ = true;
@@ -3116,7 +3123,8 @@ void MainWindow::OnTimer(UINT_PTR id) {
                 if (changed) UpdateImePosition();
             } else {
                 float old_y = scroll_y_;
-                scroll_y_ = target_scroll_y_ = std::clamp(scroll_y_ + speed, 0.0f, MaxDocScrollY());
+                const float next_y = std::clamp(scroll_y_ + speed, 0.0f, MaxDocScrollY());
+                if (next_y != scroll_y_) ScrollToY(next_y, false);
                 changed = (std::abs(scroll_y_ - old_y) > 0.1f);
             }
             if (changed) InvalidateRect(hwnd_, nullptr, FALSE);
@@ -3157,7 +3165,10 @@ void MainWindow::OnTimer(UINT_PTR id) {
     }
 }
 
-void MainWindow::ScrollToY(float target_y, bool animate) {
+void MainWindow::ScrollToY(float target_y, bool animate, int outline_heading_id) {
+    const bool outline_changed = clicked_outline_heading_id_ != outline_heading_id;
+    clicked_outline_heading_id_ = outline_heading_id;
+    if (outline_changed) InvalidateRect(hwnd_, nullptr, FALSE);
     target_scroll_y_ = std::clamp(target_y, 0.0f, MaxDocScrollY());
     if (!animate) {
         scroll_y_ = target_scroll_y_;
