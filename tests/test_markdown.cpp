@@ -69,6 +69,37 @@ static void TestParagraphLineBreaks() {
     assert(heading.outline[0].slug == "first-line-second-line");
 }
 
+static void TestStrictListIndentation() {
+    const auto doc = ParseMarkdownDocument(
+        "- First item\n- Second item\n**Outside**\nNext line\n");
+    assert(doc.blocks.size() == 2);
+    assert(doc.blocks[0].kind == Block::Kind::List && doc.blocks[0].list_items.size() == 2);
+    assert(doc.blocks[0].list_items[1].children[0].inline_content.plain_text == L"Second item");
+    assert(doc.blocks[1].kind == Block::Kind::Paragraph);
+    assert(doc.blocks[1].inline_content.plain_text == L"Outside\nNext line");
+
+    const auto nested = ParseMarkdownDocument(
+        "10. Parent\r\n\tTabbed continuation\r\n    - Child\r\n      Child continuation\r\n"
+        "    Back in parent\r\n   Not indented enough\r\n");
+    assert(nested.blocks.size() == 2);
+    assert(nested.blocks[0].kind == Block::Kind::List && nested.blocks[0].list_start == 10);
+    const auto& parent = nested.blocks[0].list_items[0].children;
+    assert(parent.size() == 3);
+    assert(parent[0].inline_content.plain_text == L"Parent\nTabbed continuation");
+    assert(parent[1].kind == Block::Kind::List && parent[1].list_items.size() == 1);
+    assert(parent[1].list_items[0].children[0].inline_content.plain_text == L"Child\nChild continuation");
+    assert(parent[2].inline_content.plain_text == L"Back in parent");
+    assert(nested.blocks[1].inline_content.plain_text == L"Not indented enough");
+
+    const auto quoted = ParseMarkdownDocument(
+        "> - Quoted item\n>   Continuation\n> Outside the list\nLazy quote continuation\n");
+    assert(quoted.blocks.size() == 1 && quoted.blocks[0].kind == Block::Kind::BlockQuote);
+    const auto& quote = quoted.blocks[0].children;
+    assert(quote.size() == 2 && quote[0].kind == Block::Kind::List);
+    assert(quote[0].list_items[0].children[0].inline_content.plain_text == L"Quoted item\nContinuation");
+    assert(quote[1].inline_content.plain_text == L"Outside the list\nLazy quote continuation");
+}
+
 static void TestInlineAndDisplayMath() {
     const std::string md = R"(
 Inline $E = mc^2$ and \(a^2 + b^2 = c^2\) inside text.
@@ -389,6 +420,30 @@ static void TestSourceEditorUndoRedoAndFind() {
     assert(matches[0].line == 1 && matches[0].start == 0 && matches[0].length == 3);
 }
 
+static void TestMathLayout(const ThemePalette& theme, ImageCache& images) {
+    auto& math = MathEngine::Instance();
+    for (const auto* prefix : {LR"(\underbrace{a+b+c+d+e+f}_{\text{)",
+                               LR"(\overbrace{a+b+c+d+e+f}^{\text{)"}) {
+        const auto short_label = math.GetOrParse(std::wstring(prefix) + L"label}}", false);
+        const auto wide_label = math.GetOrParse(std::wstring(prefix) + L"label label label label label label}}", false);
+        assert(short_label && wide_label);
+        short_label->setTextSize(20.0f);
+        wide_label->setTextSize(20.0f);
+        assert(wide_label->getWidth() > short_label->getWidth());
+        assert(std::abs(wide_label->getHeight() - short_label->getHeight()) <= 1);
+    }
+
+    // Wide enough to trigger inline splitting at this viewport; only the
+    // relation before the outer environment is a valid split point.
+    const std::string env = R"(\begin{aligned} x &= a+b+c+d+e+f+g+h+i+j \\ y &= \begin{matrix}p+q&r+s\end{matrix}+k \end{aligned})";
+    DocumentLayout layout;
+    layout.Build(ParseMarkdownDocument("$" + env + "$"), 600.0f, 100, true, theme, images);
+    assert(layout.ExtractAllText() == Utf8ToWide("$" + env + "$"));
+
+    layout.Build(ParseMarkdownDocument("$abc=" + env + "$"), 600.0f, 100, true, theme, images);
+    assert(layout.ExtractAllText() == Utf8ToWide("$abc= " + env + "$"));
+}
+
 static void TestDocumentLayoutHorizontalShift() {
     // Pure metric checks across desktop-wide vs narrow viewports.
     const auto wide_a = DocumentLayout::ComputeHorizontalMetrics(1040.0f, 100, true);
@@ -410,6 +465,7 @@ static void TestDocumentLayoutHorizontalShift() {
     if (d2d.Initialize(hwnd, 128, 128, 96.0f)) {
         ImageCache images;
         const auto& theme = GetThemePalette(ThemeMode::Light);
+        TestMathLayout(theme, images);
         const std::string rich_md = R"(
 # Top Heading
 
@@ -526,6 +582,7 @@ int main() {
     TestMarkdownOutlineAndSlugs();
     TestOutlineMathRanges();
     TestParagraphLineBreaks();
+    TestStrictListIndentation();
     TestInlineAndDisplayMath();
     TestConsecutiveCodeFences();
     TestImagesTablesAndAdmonitions();
