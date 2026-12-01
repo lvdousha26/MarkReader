@@ -142,6 +142,7 @@ add_executable(MarkReader WIN32
     src/render/doc_layout.cpp
     src/ui/theme.cpp
     src/ui/source_editor.cpp
+    src/ui/app_update.cpp
     src/ui/main_window.cpp
     resources/app.rc
 )
@@ -164,6 +165,9 @@ target_link_libraries(MarkReader PRIVATE
     uuid
 )
 target_compile_definitions(MarkReader PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+if(MARKREADER_RELEASE_TAG)
+    target_compile_definitions(MarkReader PRIVATE MARKREADER_RELEASE_TAG=L"${MARKREADER_RELEASE_TAG}")
+endif()
 if (MINGW)
     target_link_options(MarkReader PRIVATE -municode -static-libgcc -static-libstdc++ $<$<CONFIG:Release>:-s>)
 endif()
@@ -182,6 +186,7 @@ add_custom_command(TARGET MarkReader POST_BUILD
 enable_testing()
 add_executable(markreader_tests
     tests/test_markdown.cpp
+    src/ui/app_update.cpp
     src/ui/source_editor.cpp
     src/ui/theme.cpp
     src/render/text_renderer.cpp
@@ -189,6 +194,7 @@ add_executable(markreader_tests
     src/render/d2d_context.cpp
     src/render/doc_layout.cpp
     src/math/d2d_tex_backend.cpp
+    resources/app.rc
 )
 target_include_directories(markreader_tests PRIVATE src)
 target_link_libraries(markreader_tests PRIVATE
@@ -201,6 +207,7 @@ target_link_libraries(markreader_tests PRIVATE
     windowscodecs
     winhttp
     ole32
+    shell32
     shlwapi
     uuid
 )

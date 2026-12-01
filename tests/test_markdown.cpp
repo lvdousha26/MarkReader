@@ -7,6 +7,7 @@
 #include "core/types.h"
 #include "render/d2d_context.h"
 #include "render/doc_layout.h"
+#include "ui/app_update.h"
 #include "ui/source_editor.h"
 
 #include <windows.h>
@@ -314,20 +315,34 @@ static void TestSourceLinesAndSaveRoundtrip() {
 }
 
 static void TestLoadTextEncodings() {
-    const auto file = std::filesystem::temp_directory_path() / "markreader_encoding_test.md";
-    auto check = [&](const std::string& bytes, const std::string& expected) {
+    wchar_t file[MAX_PATH]{};
+    const auto temp = std::filesystem::temp_directory_path().wstring();
+    assert(GetTempFileNameW(temp.c_str(), L"mre", 0, file));
+    auto check = [&](const std::string& bytes, const std::string& expected, bool legacy = false) {
         std::wstring error;
         std::string loaded;
-        assert(SaveTextFileUtf8(file.wstring(), bytes, error));
-        assert(LoadTextFileUtf8(file.wstring(), loaded, error));
+        bool used_legacy_encoding = !legacy;
+        assert(SaveTextFileUtf8(file, bytes, error));
+        assert(LoadTextFileUtf8(file, loaded, error, &used_legacy_encoding));
         assert(loaded == expected);
+        assert(used_legacy_encoding == legacy);
     };
     check("", "");
     check("# UTF-8 中文\n", "# UTF-8 中文\n");
     check("\xEF\xBB\xBF# 中文", "# 中文");
     check(std::string("\xFF\xFE\x2D\x4E\x87\x65", 6), "中文");
     check(std::string("\xFE\xFF\x4E\x2D\x65\x87", 6), "中文");
-    check("# \xD6\xD0\xCE\xC4\n", "# 中文\n");
+    DWORD system_page = 0;
+    GetLocaleInfoEx(LOCALE_NAME_SYSTEM_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER,
+                    reinterpret_cast<wchar_t*>(&system_page), sizeof(system_page) / sizeof(wchar_t));
+    if (system_page == 936) {
+        check("# \xD6\xD0\xCE\xC4\n", "# 中文\n", true);
+        check("# \xC4\xE3\xBA\xC3\xCA\xC0\xBD\xE7\n", "# 你好世界\n", true);
+        check("# \xCA\xFD\n", "# 数\n", true);
+    }
+    if (system_page == 936 || system_page == 1252) {
+        check("# R\xE9sum\xE9\n", "# Résumé\n", true);
+    }
 
     // The detector is optional on older versions of Windows.
     HMODULE icu = LoadLibraryExW(L"icu.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -341,7 +356,7 @@ static void TestLoadTextEncodings() {
                 std::string bytes(size, '\0');
                 assert(WideCharToMultiByte(page, 0, text, -1, bytes.data(), size, nullptr, nullptr) == size);
                 bytes.pop_back();
-                check(bytes, WideToUtf8(text));
+                check(bytes, WideToUtf8(text), true);
             };
             check_code_page(54936, L"# 中文标题\U00020000\n\n这是用于检测简体中文编码的 Markdown 文件。");
             check_code_page(950, L"# 繁體中文標題\n\n這是一份用於測試編碼偵測的文件。我們正在閱讀文字。");
@@ -578,7 +593,23 @@ $$
     DestroyWindow(hwnd);
 }
 
+static void TestUpdateVersion() {
+    const std::wstring prefix = L"https://github.com/lvdousha26/MarkReader/releases/tag/";
+    auto newer = [&](const wchar_t* tag) { return NewerReleaseTag(prefix + tag, L"v1.2.1-fork.1"); };
+    assert(newer(L"v1.10.0-fork.1") == L"v1.10.0-fork.1");
+    assert(newer(L"v1.2.1-fork.2") == L"v1.2.1-fork.2");
+    assert(newer(L"v2.0.0-fork.1") == L"v2.0.0-fork.1");
+    assert(newer(L"v1.2.1-fork.1").empty());
+    assert(newer(L"v1.1.99-fork.99").empty());
+    for (const auto* tag : {L"v2.0.0", L"v2.0.0-rc.1", L"v02.0.0-fork.1", L"v2.0.0-fork.1/", L"v2.0.0-fork.01"}) {
+        assert(newer(tag).empty());
+    }
+    assert(NewerReleaseTag(L"https://github.com/cxm1024/MarkReader/releases/tag/v2.0.0-fork.1",
+                           L"v1.2.1-fork.1").empty());
+}
+
 int main() {
+    TestUpdateVersion();
     TestMarkdownOutlineAndSlugs();
     TestOutlineMathRanges();
     TestParagraphLineBreaks();
