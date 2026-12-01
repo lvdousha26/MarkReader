@@ -2069,9 +2069,7 @@ bool MainWindow::ApplyResize() {
     client_h_dip_ = PxToDip(static_cast<int>(height_px));
 
     if (client_w_dip_ != old_width || dpi_ != old_dpi) {
-        if (dpi_ != old_dpi || !TryShiftViewportLayout()) {
-            RebuildLayout(true);
-        }
+        RebuildLayout(true);
     } else {
         const float max_scroll = MaxDocScrollY();
         scroll_y_ = std::clamp(scroll_y_, 0.0f, max_scroll);
