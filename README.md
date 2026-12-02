@@ -101,3 +101,4 @@ ctest --test-dir build --output-on-failure
 - [md4c](https://github.com/mity/md4c) (MIT License) — 高性能 C 语言 CommonMark/GFM 解析器（本项目对行内 `$` 分隔规则做了贴合中文混排的轻量增强）。
 - [MicroTeX](https://github.com/NanoMichael/MicroTeX) (MIT License) — 轻量跨平台 LaTeX 公式排版引擎（本项目为其实现了 Direct2D 1.3 + DirectWrite 矢量轮廓增强渲染后端）。
 - [tinyxml2](https://github.com/leethomason/tinyxml2) (zlib License) — XML 解析支持库。
+- [mermaid-rs-renderer](https://github.com/1jehuang/mermaid-rs-renderer) (MIT License) — 可选的原生 Mermaid 图表渲染器；本项目通过 `plugins/mermaid/mmdr.exe` 调用，不将其二进制文件编入主安装包。
