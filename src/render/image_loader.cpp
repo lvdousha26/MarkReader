@@ -1,5 +1,6 @@
 #include "render/image_loader.h"
 #include "render/d2d_context.h"
+#include "render/mermaid_renderer.h"
 
 #include <winhttp.h>
 #include <shlwapi.h>
@@ -12,6 +13,8 @@
 namespace mr {
 
 namespace {
+
+constexpr size_t kMaxQueuedMermaidRenders = 8;
 
 bool EndsWithNoCase(const std::wstring& s, const wchar_t* suffix) {
     size_t slen = wcslen(suffix);
@@ -288,13 +291,18 @@ bool HttpDownloadBytes(const std::wstring& url, std::vector<uint8_t>& out_bytes)
 
 ImageCache::~ImageCache() {
     shutting_down_ = true;
+    mermaid_cv_.notify_all();
+    if (mermaid_worker_.joinable()) mermaid_worker_.join();
     Clear();
 }
 
 void ImageCache::Clear() {
+    generation_.fetch_add(1);
     cache_.clear();
     std::lock_guard<std::mutex> lock(pending_mutex_);
     pending_results_.clear();
+    std::lock_guard<std::mutex> mermaid_lock(mermaid_mutex_);
+    mermaid_queue_.clear();
 }
 
 std::shared_ptr<LoadedImage> ImageCache::GetOrLoad(const std::wstring& resolved_path) {
@@ -314,6 +322,22 @@ std::shared_ptr<LoadedImage> ImageCache::GetOrLoad(const std::wstring& resolved_
     auto img = LoadFromLocalFile(resolved_path);
     cache_[resolved_path] = img;
     return img;
+}
+
+std::shared_ptr<LoadedImage> ImageCache::GetMermaid(const std::wstring& source) {
+    if (source.empty()) return nullptr;
+    const std::wstring key = L"mermaid:" + source;
+    if (auto it = cache_.find(key); it != cache_.end()) return it->second;
+
+    auto image = std::make_shared<LoadedImage>();
+    image->status = LoadedImage::Status::Loading;
+    cache_[key] = image;
+    if (!MermaidRendererAvailable()) {
+        image->status = LoadedImage::Status::Failed;
+        return image;
+    }
+    StartMermaidRender(key, source, generation_.load());
+    return image;
 }
 
 std::shared_ptr<LoadedImage> ImageCache::LoadFromLocalFile(const std::wstring& path) {
@@ -412,6 +436,8 @@ void ImageCache::StartRemoteFetch(const std::wstring& url) {
     std::thread([this, url, hwnd]() {
         PendingDownload item;
         item.key = url;
+        item.hint = url;
+        item.generation = generation_.load();
         item.success = HttpDownloadBytes(url, item.bytes);
         if (shutting_down_.load()) return;
         {
@@ -424,6 +450,52 @@ void ImageCache::StartRemoteFetch(const std::wstring& url) {
     }).detach();
 }
 
+void ImageCache::StartMermaidRender(const std::wstring& key, const std::wstring& source, uint64_t generation) {
+    {
+        std::lock_guard<std::mutex> lock(mermaid_mutex_);
+        if (mermaid_queue_.size() >= kMaxQueuedMermaidRenders) {
+            auto it = cache_.find(key);
+            if (it != cache_.end()) it->second->status = LoadedImage::Status::Failed;
+            return;
+        }
+        mermaid_queue_.push_back(MermaidTask{key, source, generation});
+        if (!mermaid_worker_.joinable()) {
+            mermaid_worker_ = std::thread(&ImageCache::MermaidWorkerLoop, this);
+        }
+    }
+    mermaid_cv_.notify_one();
+}
+
+void ImageCache::MermaidWorkerLoop() {
+    for (;;) {
+        MermaidTask task;
+        {
+            std::unique_lock<std::mutex> lock(mermaid_mutex_);
+            mermaid_cv_.wait(lock, [this]() {
+                return shutting_down_.load() || !mermaid_queue_.empty();
+            });
+            if (shutting_down_.load() && mermaid_queue_.empty()) return;
+            task = std::move(mermaid_queue_.front());
+            mermaid_queue_.pop_front();
+        }
+
+        PendingDownload item;
+        item.key = std::move(task.key);
+        item.hint = L"mermaid.png";
+        item.generation = task.generation;
+        item.bytes = RenderMermaidPng(task.source);
+        item.success = !item.bytes.empty();
+        if (shutting_down_.load()) return;
+        if (item.generation != generation_.load()) continue;
+        {
+            std::lock_guard<std::mutex> lock(pending_mutex_);
+            pending_results_.push_back(std::move(item));
+        }
+        HWND hwnd = notify_hwnd_;
+        if (hwnd && IsWindow(hwnd)) PostMessageW(hwnd, WM_APP_IMAGE_LOADED, 0, 0);
+    }
+}
+
 void ImageCache::ProcessCompletedDownloads() {
     std::vector<PendingDownload> batch;
     {
@@ -432,13 +504,14 @@ void ImageCache::ProcessCompletedDownloads() {
     }
 
     for (auto& item : batch) {
+        if (item.generation != generation_.load()) continue;
         auto it = cache_.find(item.key);
         if (it == cache_.end()) continue;
         if (!item.success) {
             it->second->status = LoadedImage::Status::Failed;
             continue;
         }
-        auto decoded = DecodeFromBytes(item.bytes, item.key);
+        auto decoded = DecodeFromBytes(item.bytes, item.hint.empty() ? item.key : item.hint);
         *it->second = *decoded;
     }
 }

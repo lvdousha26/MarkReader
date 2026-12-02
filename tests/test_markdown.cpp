@@ -185,6 +185,19 @@ static void TestConsecutiveCodeFences() {
     }
 }
 
+static void TestMermaidFenceParsing() {
+    const auto doc = ParseMarkdownDocument(
+        "```mermaid\n"
+        "flowchart LR\n"
+        "    A[开始] --> B[完成]\n"
+        "```");
+    assert(doc.blocks.size() == 1);
+    assert(doc.blocks[0].kind == Block::Kind::CodeBlock);
+    assert(doc.blocks[0].code_lang == "mermaid");
+    assert(doc.blocks[0].code_text.find(L"flowchart LR") != std::wstring::npos);
+    assert(doc.blocks[0].code_text.find(L"开始") != std::wstring::npos);
+}
+
 static void TestImagesTablesAndAdmonitions() {
     const std::string md = R"(
 ![diagram](images/arch%20v1.svg "Architecture")
@@ -616,6 +629,7 @@ int main() {
     TestStrictListIndentation();
     TestInlineAndDisplayMath();
     TestConsecutiveCodeFences();
+    TestMermaidFenceParsing();
     TestImagesTablesAndAdmonitions();
     TestSyntaxHighlighter();
     TestWelcomeShowcaseDoc();

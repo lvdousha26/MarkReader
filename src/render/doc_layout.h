@@ -75,6 +75,7 @@ struct CodeBlockItem {
 
     std::string lang;
     std::wstring code;
+    std::shared_ptr<LoadedImage> mermaid_image;
     ComPtr<IDWriteTextLayout> layout;
     float content_width = 0.0f;
     float scroll_x = 0.0f;

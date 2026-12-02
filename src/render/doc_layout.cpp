@@ -854,6 +854,11 @@ float DocumentLayout::LayoutCodeBlock(
     item.lang = b.code_lang;
     item.code = b.code_text;
 
+    std::string language = ToLowerAscii(item.lang);
+    if (language == "mermaid" && ctx.images) {
+        item.mermaid_image = ctx.images->GetMermaid(item.code);
+    }
+
     const float header_h = 30.0f * ctx.scale;
     const float pad_x = 16.0f * ctx.scale;
     const float pad_y = 12.0f * ctx.scale;
@@ -889,6 +894,11 @@ float DocumentLayout::LayoutCodeBlock(
         item.layout->GetMetrics(&tm);
         code_h = std::max(code_size * 1.4f, tm.height);
         code_w = tm.widthIncludingTrailingWhitespace;
+    }
+    if (item.mermaid_image && item.mermaid_image->status == LoadedImage::Status::Ready &&
+        item.mermaid_image->width > 0.0f && item.mermaid_image->height > 0.0f) {
+        code_w = item.mermaid_image->width;
+        code_h = item.mermaid_image->height;
     }
 
     float body_w = std::max(40.0f, width - 2.0f * pad_x);
@@ -1445,8 +1455,23 @@ void DocumentLayout::Render(
             is_copied ? theme.accent : theme.text_secondary,
             11.0f * scale_);
 
-        // Code body clipped + horizontally scrolled
-        if (cb.layout) {
+        // Mermaid diagrams use the same card and fallback to source while the
+        // optional renderer is unavailable or still working.
+        if (cb.mermaid_image && cb.mermaid_image->status == LoadedImage::Status::Ready) {
+            dc->PushAxisAlignedClip(cb.body_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            const float body_w = cb.body_rect.right - cb.body_rect.left;
+            const float body_h = cb.body_rect.bottom - cb.body_rect.top;
+            const float natural_w = std::max(1.0f, cb.mermaid_image->width);
+            const float natural_h = std::max(1.0f, cb.mermaid_image->height);
+            const float fit = std::min(1.0f, std::min(body_w / natural_w, body_h / natural_h));
+            const float draw_w = natural_w * fit;
+            const float draw_h = natural_h * fit;
+            const float draw_x = cb.body_rect.left + (body_w - draw_w) * 0.5f - cb.scroll_x;
+            const float draw_y = cb.body_rect.top + (body_h - draw_h) * 0.5f;
+            DrawLoadedImage(dc, *cb.mermaid_image,
+                            D2D1::RectF(draw_x, draw_y, draw_x + draw_w, draw_y + draw_h));
+            dc->PopAxisAlignedClip();
+        } else if (cb.layout) {
             dc->PushAxisAlignedClip(cb.body_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             float tx = cb.body_rect.left - cb.scroll_x;
             float ty = cb.body_rect.top;

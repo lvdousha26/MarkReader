@@ -6,9 +6,13 @@
 #include <wincodec.h>
 
 #include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -56,6 +60,10 @@ public:
     // Resolves and returns cached image state; triggers async download for remote URLs.
     std::shared_ptr<LoadedImage> GetOrLoad(const std::wstring& resolved_path);
 
+    // Resolves and caches an optional Mermaid diagram rendered from its source.
+    // A Loading image is returned while the optional renderer is working.
+    std::shared_ptr<LoadedImage> GetMermaid(const std::wstring& source);
+
     // Must be called on the UI thread when WM_APP_IMAGE_LOADED arrives to finalize D2D bitmaps/SVGs.
     void ProcessCompletedDownloads();
 
@@ -64,19 +72,34 @@ public:
 private:
     struct PendingDownload {
         std::wstring key;
+        std::wstring hint;
         std::vector<uint8_t> bytes;
         bool success = false;
+        uint64_t generation = 0;
+    };
+
+    struct MermaidTask {
+        std::wstring key;
+        std::wstring source;
+        uint64_t generation = 0;
     };
 
     std::shared_ptr<LoadedImage> LoadFromLocalFile(const std::wstring& path);
     std::shared_ptr<LoadedImage> DecodeFromBytes(const std::vector<uint8_t>& bytes, const std::wstring& hint);
     void StartRemoteFetch(const std::wstring& url);
+    void StartMermaidRender(const std::wstring& key, const std::wstring& source, uint64_t generation);
+    void MermaidWorkerLoop();
 
     HWND notify_hwnd_ = nullptr;
     std::unordered_map<std::wstring, std::shared_ptr<LoadedImage>> cache_;
     std::mutex pending_mutex_;
     std::vector<PendingDownload> pending_results_;
     std::atomic<bool> shutting_down_{false};
+    std::mutex mermaid_mutex_;
+    std::condition_variable mermaid_cv_;
+    std::deque<MermaidTask> mermaid_queue_;
+    std::thread mermaid_worker_;
+    std::atomic<uint64_t> generation_{0};
 };
 
 }  // namespace mr
