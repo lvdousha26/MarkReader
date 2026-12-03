@@ -2125,7 +2125,16 @@ void MainWindow::RenderLightbox(ID2D1DeviceContext5* dc, ID2D1SolidColorBrush* b
 
 void MainWindow::QueueResize() {
     resize_pending_ = true;
-    if (!resize_timer_active_) InvalidateRect(hwnd_, nullptr, FALSE);
+    // Continuous sizing input can delay the low-priority timer.
+    if (in_size_move_ && resize_timer_active_ &&
+        GetTickCount64() - last_resize_frame_ms_ >= kResizeIntervalMs) {
+        KillTimer(hwnd_, kTimerResize);
+        resize_timer_active_ = false;
+    }
+    if (!resize_timer_active_) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (in_size_move_) UpdateWindow(hwnd_);
+    }
 }
 
 bool MainWindow::ApplyResize() {
@@ -2136,6 +2145,7 @@ bool MainWindow::ApplyResize() {
     const UINT window_dpi = GetDpiForWindow(hwnd_);
     const float new_dpi = window_dpi ? static_cast<float>(window_dpi) : 96.0f;
     if (in_size_move_) {
+        last_resize_frame_ms_ = GetTickCount64();
         resize_timer_active_ = SetTimer(hwnd_, kTimerResize, kResizeIntervalMs, nullptr) != 0;
     }
     if (!d2d_.Resize(width_px, height_px, new_dpi)) return false;
@@ -2147,9 +2157,14 @@ bool MainWindow::ApplyResize() {
     client_w_dip_ = PxToDip(static_cast<int>(width_px));
     client_h_dip_ = PxToDip(static_cast<int>(height_px));
 
-    if (client_w_dip_ != old_width || dpi_ != old_dpi) {
-        RebuildLayout(true, dpi_ == old_dpi ? LayoutChange::ViewportOnly : LayoutChange::DocumentOrStyle);
-    } else {
+    const bool width_changed = client_w_dip_ != old_width;
+    const bool dpi_changed = dpi_ != old_dpi;
+    if (width_changed || dpi_changed) {
+        if (dpi_changed || edit_mode_ || !TryShiftViewportLayout()) {
+            RebuildLayout(true, dpi_changed ? LayoutChange::DocumentOrStyle : LayoutChange::ViewportOnly);
+        }
+    }
+    if (!edit_mode_) {
         const float max_scroll = MaxDocScrollY();
         scroll_y_ = std::clamp(scroll_y_, 0.0f, max_scroll);
         target_scroll_y_ = std::clamp(target_scroll_y_, 0.0f, max_scroll);
@@ -3149,6 +3164,7 @@ void MainWindow::OnTimer(UINT_PTR id) {
             KillTimer(hwnd_, kTimerResize);
             resize_timer_active_ = false;
             InvalidateRect(hwnd_, nullptr, FALSE);
+            if (in_size_move_ && resize_pending_) UpdateWindow(hwnd_);
         }
         return;
     }

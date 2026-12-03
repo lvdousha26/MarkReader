@@ -130,6 +130,7 @@ private:
     bool dwm_maximized_ = false;
     bool in_size_move_ = false;
     bool resize_pending_ = false;
+    ULONGLONG last_resize_frame_ms_ = 0;
     bool splitter_layout_pending_ = false;
     bool resize_timer_active_ = false;
     float client_w_dip_ = 1240.0f;
