@@ -28,6 +28,7 @@ constexpr UINT kResizeIntervalMs = 16;
 constexpr float kToolbarH = 44.0f;
 constexpr float kSplitterW = 5.0f;
 constexpr float kOutlineRowH = 29.0f;
+constexpr ULONGLONG kOutlineHighlightMs = 75;
 constexpr float kOutlineHeaderH = 42.0f;
 constexpr float kOutlineBottomPad = 8.0f;
 
@@ -1030,6 +1031,7 @@ void MainWindow::ReloadCurrentFile(bool show_toast) {
     source_utf8_ = utf8;
     used_legacy_encoding_ = used_legacy_encoding;
     doc_ = ParseMarkdownDocument(utf8, doc_.file_path);
+    outline_active_index_ = -2;
     clicked_outline_heading_id_ = -1;
     selection_.Clear();
     lightbox_image_idx_ = -1;
@@ -1065,6 +1067,7 @@ void MainWindow::LoadMarkdownString(const std::string& utf8, const std::wstring&
     scroll_y_ = 0.0f;
     target_scroll_y_ = 0.0f;
     outline_scroll_y_ = 0.0f;
+    outline_active_index_ = -2;
     clicked_outline_heading_id_ = -1;
     hovered_link_url_.clear();
 
@@ -1425,6 +1428,7 @@ bool MainWindow::SaveCurrentDocument(bool show_toast) {
     editor_.MarkSaved();
     watcher_.Watch(doc_.file_path);
     doc_ = ParseMarkdownDocument(source_utf8_, doc_.file_path);
+    outline_active_index_ = -2;
     clicked_outline_heading_id_ = -1;
     UpdateWindowTitle();
     if (show_toast) ShowToast(L"已保存");
@@ -1496,6 +1500,7 @@ void MainWindow::ToggleEditMode() {
 
     std::wstring virtual_title = doc_.file_path.empty() ? doc_.doc_title : L"";
     doc_ = ParseMarkdownDocument(source_utf8_, doc_.file_path);
+    outline_active_index_ = -2;
     if (!virtual_title.empty()) doc_.doc_title = virtual_title;
 
     edit_mode_ = false;
@@ -1841,7 +1846,7 @@ void MainWindow::RenderSidebar(
         for (const auto& entry : doc_.outline) min_level = std::min(min_level, entry.level);
         int active_id = clicked_outline_heading_id_ >= 0
             ? clicked_outline_heading_id_
-            : layout_.FindActiveHeadingId(target_scroll_y_);
+            : layout_.FindActiveHeadingId(scroll_y_);
         if (edit_mode_ && clicked_outline_heading_id_ < 0) {
             int top_ln = editor_.GetTopVisibleLine();
             active_id = doc_.outline.front().heading_id;
@@ -1858,20 +1863,51 @@ void MainWindow::RenderSidebar(
                 break;
             }
         }
+        const ULONGLONG now = GetTickCount64();
+        auto highlight_y = [&] {
+            if (outline_highlight_start_ms_ == 0) return outline_highlight_target_y_;
+            const float progress = std::min(1.0f,
+                static_cast<float>(now - outline_highlight_start_ms_) / kOutlineHighlightMs);
+            const float remaining = 1.0f - progress;
+            return outline_highlight_target_y_ +
+                (outline_highlight_from_y_ - outline_highlight_target_y_) * remaining * remaining * remaining;
+        };
+        if (active_index != outline_active_index_) {
+            const float row_y = 7.0f + static_cast<float>(active_index) * kOutlineRowH;
+            const float visible_height = list_rect.bottom - list_rect.top;
+            const float old_scroll = outline_scroll_y_;
+            if (active_index >= 0) {
+                // Reveal the new active row while allowing manual browsing between changes.
+                const float reveal_scroll = std::max(std::min(old_scroll, row_y),
+                    row_y + kOutlineRowH - 2.0f - visible_height);
+                outline_scroll_y_ = std::clamp(reveal_scroll, 0.0f, MaxOutlineScrollY());
+            }
+            const float from_y = highlight_y();
+            const bool animate = active_index >= 0 && outline_active_index_ >= 0 &&
+                old_scroll == outline_scroll_y_ &&
+                from_y >= old_scroll && from_y + kOutlineRowH - 2.0f <= old_scroll + visible_height &&
+                std::abs(row_y - from_y) <= 2.0f * kOutlineRowH;
+            outline_active_index_ = active_index;
+            outline_highlight_from_y_ = animate ? from_y : row_y;
+            outline_highlight_target_y_ = row_y;
+            outline_highlight_start_ms_ = animate ? now : 0;
+            if (old_scroll != outline_scroll_y_) hovered_outline_idx_ = -1;
+        }
         if (active_index >= 0) {
-            outline_highlight_target_y_ = list_rect.top + 6.0f +
-                static_cast<float>(active_index) * kOutlineRowH - outline_scroll_y_ + 1.0f;
-            if (!outline_highlight_initialized_ || outline_highlight_id_ != active_id) {
-                if (!outline_highlight_initialized_) {
-                    outline_highlight_y_ = outline_highlight_target_y_;
-                    outline_highlight_initialized_ = true;
-                }
-                outline_highlight_id_ = active_id;
+            if (outline_highlight_start_ms_ != 0 &&
+                now - outline_highlight_start_ms_ < kOutlineHighlightMs && !anim_timer_active_) {
+                anim_timer_active_ = SetTimer(hwnd_, kTimerAnim, 15, nullptr) != 0;
+                if (!anim_timer_active_) outline_highlight_start_ms_ = 0;
             }
-            if (std::abs(outline_highlight_target_y_ - outline_highlight_y_) > 0.5f && !anim_timer_active_) {
-                anim_timer_active_ = true;
-                SetTimer(hwnd_, kTimerAnim, 15, nullptr);
-            }
+            const float top = list_rect.top + highlight_y() - outline_scroll_y_;
+            const auto rect = D2D1::RectF(list_rect.left + 8.0f, top,
+                list_rect.right - 8.0f, top + kOutlineRowH - 2.0f);
+            brush->SetColor(t.bg_active_item);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(rect, 6.0f, 6.0f), brush);
+            brush->SetColor(t.accent);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(
+                D2D1::RectF(rect.left, rect.top + 5.0f, rect.left + 3.0f, rect.bottom - 5.0f),
+                1.5f, 1.5f), brush);
         }
 
         ComPtr<D2DTextRenderer> math_renderer;
@@ -1883,17 +1919,7 @@ void MainWindow::RenderSidebar(
             D2D1_RECT_F row_r = D2D1::RectF(list_rect.left + 8.0f, ry + 1.0f, list_rect.right - 8.0f, ry + kOutlineRowH - 1.0f);
             bool is_active = (entry.heading_id == active_id);
             bool is_hover = (static_cast<int>(i) == hovered_outline_idx_);
-            if (is_active) {
-                D2D1_RECT_F active_r = row_r;
-                if (outline_highlight_initialized_) {
-                    active_r.top = outline_highlight_y_;
-                    active_r.bottom = active_r.top + (row_r.bottom - row_r.top);
-                }
-                brush->SetColor(t.bg_active_item);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(active_r, 6.0f, 6.0f), brush);
-                brush->SetColor(t.accent);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(active_r.left, active_r.top + 5.0f, active_r.left + 3.0f, active_r.bottom - 5.0f), 1.5f, 1.5f), brush);
-            } else if (is_hover) {
+            if (is_hover && !is_active) {
                 brush->SetColor(t.bg_hover);
                 dc->FillRoundedRectangle(D2D1::RoundedRect(row_r, 6.0f, 6.0f), brush);
             }
@@ -3169,14 +3195,8 @@ void MainWindow::OnTimer(UINT_PTR id) {
         return;
     }
     if (id == kTimerAnim) {
-        bool outline_animating = false;
-        const float outline_diff = outline_highlight_target_y_ - outline_highlight_y_;
-        if (outline_highlight_initialized_ && std::abs(outline_diff) >= 0.5f) {
-            outline_highlight_y_ += outline_diff * 0.28f;
-            outline_animating = true;
-        } else if (outline_highlight_initialized_) {
-            outline_highlight_y_ = outline_highlight_target_y_;
-        }
+        const bool outline_animating = outline_highlight_start_ms_ != 0 &&
+            GetTickCount64() - outline_highlight_start_ms_ < kOutlineHighlightMs;
         if (edit_mode_) {
             const bool editor_animating = editor_.AnimateScroll();
             if (!editor_animating && !outline_animating) {
@@ -3345,6 +3365,7 @@ void MainWindow::SetTheme(ThemeMode mode) {
 
 void MainWindow::ToggleOutline() {
     config_.outline_visible = !config_.outline_visible;
+    outline_active_index_ = -2;
     SaveAppConfig(config_);
     RebuildLayout(true);
     UpdateImePosition();
