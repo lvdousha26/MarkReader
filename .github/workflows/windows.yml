@@ -2,10 +2,10 @@ name: Windows CI and release
 
 on:
   push:
-    branches: [stable]
+    branches: [develop-lvdousha]
     tags: ['v*-fork.*']
   pull_request:
-    branches: [stable]
+    branches: [develop-lvdousha]
 
 permissions:
   contents: read
@@ -70,7 +70,7 @@ jobs:
             echo "::error::Expected a version tag such as v1.1.8-fork.2"
             exit 1
           fi
-          git merge-base --is-ancestor "refs/tags/$TAG^{commit}" refs/remotes/origin/stable
+          git merge-base --is-ancestor "refs/tags/$TAG^{commit}" refs/remotes/origin/develop-lvdousha
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: windows-x64-installer
