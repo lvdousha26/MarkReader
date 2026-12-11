@@ -156,7 +156,10 @@ std::unique_ptr<UpdateInstaller> FetchInstaller(const std::wstring& tag) {
 
 std::wstring NewerReleaseTag(std::wstring_view location, std::wstring_view current) {
     if (!location.starts_with(kTagUrl)) return {};
-    const auto tag = location.substr(kTagUrl.size());
+    auto tag = location.substr(kTagUrl.size());
+    while (!tag.empty() && (tag.back() == L'\0' || tag.back() == L'\r' || tag.back() == L'\n')) {
+        tag.remove_suffix(1);
+    }
     const auto available = ParseVersion(tag), installed = ParseVersion(current);
     return available && installed && *available > *installed ? std::wstring(tag) : std::wstring{};
 }
